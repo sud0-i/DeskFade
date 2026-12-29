@@ -1,0 +1,5 @@
+# Ctrl + Alt + one Latin letter
+key = "D"
+double_click = true
+# 0 disables idle hiding
+idle_seconds = 0
