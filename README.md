@@ -1,12 +1,17 @@
-# DeskFade
+<p align="center"><img src="assets/icon.png" width="80" alt=""></p>
+<h1 align="center">DeskFade</h1>
+<p align="center">Double-click the desktop to hide your icons. Double-click again to bring them back.</p>
+<p align="center"><a href="https://github.com/sud0-i/DeskFade/releases/tag/v0.4.0">Download for Windows 11 x64</a> · <a href="README.ru.md">Русский</a> · <a href="https://github.com/sud0-i/DeskFade/actions/workflows/windows.yml">Windows CI</a></p>
 
-[Русский](README.ru.md) · [Windows builds](https://github.com/sud0-i/DeskFade/actions/workflows/windows.yml)
+<p align="center"><img src="assets/settings-light.png" width="43%" alt="Light settings"> &nbsp; <img src="assets/settings-dark.png" width="43%" alt="Dark settings"></p>
+
+**0.4.0 is a prerelease.** To upgrade, quit DeskFade from Settings. Replace just the executable to keep your TOML file.
 
 Portable desktop icon toggle for Windows 11 x64. Rust and Win32, no service, administrator access, network client or web runtime.
 
 ## Try it
 
-Extract the artifact from a successful Windows run. Put deskfade.exe in a writable folder and launch it. Toggle with **Ctrl + Alt + D** or double-click empty desktop space. Launch again to open Settings. Save applies changes and rewrites deskfade.toml next to the executable. Quit restores the visibility observed at startup if DeskFade changed it. Closing Settings leaves the utility running.
+Extract the release ZIP. Put deskfade.exe in a writable folder and launch it. Toggle with **Ctrl + Alt + D** or double-click empty desktop space. Launch again to open Settings. Save applies changes and rewrites deskfade.toml next to the executable. Quit restores the visibility observed at startup if DeskFade changed it. Closing Settings leaves the utility running.
 
 ## Commands
 
@@ -20,7 +25,7 @@ idle_seconds sets the time icons stay visible after each reveal (0–86400 secon
 
 ## Limitations
 
-Explorer must expose its desktop list. A selection-count check after mouse release is a heuristic. Background clicks may be missed or misclassified, especially with wallpaper overlays. Drag reveal detects a held left button crossing onto the hidden desktop and cannot identify the payload. Visibility changes are instant to avoid the reported Frame Rust restart with the former fade effect. Recovery after a crash is not guaranteed. Restart Explorer if the list stays hidden. See [validation](ROADMAP.md) and [design](DESIGN.md).
+Explorer must expose its desktop list. For visible icons, both click positions must resolve to the list background through Microsoft Active Accessibility. Unknown or slow providers and wallpaper overlays can prevent a toggle. Optional drag reveal checks for an Explorer list item and a held left button. Some Explorer views or non-file items may behave differently. The actual drop payload is never read. Visibility changes are instant to avoid the reported Frame Rust restart with the former fade effect. Recovery after a crash is not guaranteed. Restart Explorer if the list stays hidden. See [validation](ROADMAP.md) and [design](DESIGN.md).
 
 ## Build
 

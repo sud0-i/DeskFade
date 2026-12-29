@@ -6,7 +6,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup default stable-x86_64-pc-windows-msvc
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
@@ -15,8 +15,10 @@ jobs:
       - run: cargo build --release --locked
       - run: |
           New-Item -ItemType Directory dist
-          Copy-Item target/release/deskfade.exe, deskfade.example.toml, README.md, README.ru.md, LICENSE dist
-      - uses: actions/upload-artifact@v4
+          Copy-Item target/release/deskfade.exe, deskfade.example.toml, README.md, README.ru.md, LICENSE, DESIGN.md, ROADMAP.md, CONTRIBUTING.md, CHANGELOG.md dist
+          Copy-Item -Recurse assets dist/
+          if ((Get-Item dist/deskfade.exe).VersionInfo.FileVersion -ne (Get-Content Cargo.toml | Select-String '^version = "(.+)"').Matches.Groups[1].Value) { throw 'Version mismatch' }
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: DeskFade-windows-x64
           path: dist/
