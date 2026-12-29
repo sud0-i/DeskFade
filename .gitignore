@@ -1,2 +1,4 @@
 /target/
 /deskfade.toml
+/.tools/
+/dist/
