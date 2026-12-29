@@ -28,7 +28,6 @@ const TRAY: u32 = WM_APP + 3;
 const RECOVER: u32 = WM_APP + 4;
 const APPLY: u32 = WM_APP + 5;
 const IDLE: usize = 1;
-const ANIMATE: usize = 2;
 const RETRY: usize = 3;
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static DRAG: AtomicU32 = AtomicU32::new(0);
@@ -91,13 +90,10 @@ unsafe fn idle_delay(seconds: u32) -> u32 {
     }
     (seconds * 1000).saturating_sub(GetTickCount().wrapping_sub(info.dwTime))
 }
-unsafe fn schedule(h: HWND, c: &Settings, s: &mut Session) {
+unsafe fn schedule(h: HWND, c: &Settings, s: &Session) {
     KillTimer(h, IDLE);
     if c.idle_seconds > 0 && s.desired != Some(false) {
         SetTimer(h, IDLE, c.idle_seconds * 1000, None);
-    }
-    if s.animating() && SetTimer(h, ANIMATE, 16, None) == 0 {
-        s.finish();
     }
 }
 unsafe fn bind(h: HWND, c: &Settings) -> HHOOK {
@@ -218,7 +214,7 @@ unsafe fn serve(command: Option<Command>) -> i32 {
     if let Some(cmd) = command.or_else(|| c.hide_on_start.then_some(Command::Hide)) {
         PostMessageW(h, ACTION, cmd as usize, 0);
     }
-    schedule(h, &c, &mut state);
+    schedule(h, &c, &state);
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         if !msg.hwnd.is_null() {
@@ -300,7 +296,7 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                     hook = bind(h, &c);
                     prev = None;
                     down = None;
-                    schedule(h, &c, &mut state);
+                    schedule(h, &c, &state);
                     panel.close();
                 }
                 continue;
@@ -322,15 +318,9 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                 retries -= 1;
                 if retries <= 0
                     || (desktop().is_some()
-                        && state.desired.is_none_or(|show| state.change(Some(show), 0)))
+                        && state.desired.is_none_or(|show| state.change(Some(show))))
                 {
                     KillTimer(h, RETRY);
-                }
-                continue;
-            }
-            WM_TIMER if msg.wParam == ANIMATE => {
-                if !state.frame() {
-                    KillTimer(h, ANIMATE);
                 }
                 continue;
             }
@@ -356,11 +346,11 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                     Command::Hide => Some(false),
                     _ => None,
                 };
-                if !state.change(target, c.fade_ms) {
+                if !state.change(target) {
                     retries = 5;
                     SetTimer(h, RETRY, 500, None);
                 }
-                schedule(h, &c, &mut state);
+                schedule(h, &c, &state);
             }
         }
     }

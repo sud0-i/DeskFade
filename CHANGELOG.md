@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Removed the Explorer layered-window fade after a reported Frame Rust restart. Old fade_ms settings are accepted and ignored.
+- Grouped settings, combined shortcut input, localized theme and language choices and updated light and dark styling.
+
 ## 0.2.0
 
 - Switched from a private Explorer menu command to session-local list visibility.

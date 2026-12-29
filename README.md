@@ -14,13 +14,13 @@ Use one argument per invocation. `--show`, `--hide`, `--toggle` and `--settings`
 
 ## Preferences
 
-See [example](deskfade.example.toml). For a single key clear Modifiers or use `modifiers = []`. Keys include A–Z, digits and F1–F24 except F12. Separate Ctrl, Alt, Shift and Win with + in the window. A global single letter can interfere with typing. Disable hotkey and double_click independently.
+See [example](deskfade.example.toml). For a single key enter just the key in Shortcut or use `modifiers = []`. Keys include A–Z, digits and F1–F24 except F12. Separate Ctrl, Alt, Shift and Win with + in the window. A global single letter can interfere with typing. Disable hotkey and double_click independently.
 
-idle_seconds is system inactivity (0–86400). fade_ms is experimental (0–2000). Zero disables each. hide_on_start, show_on_drag and tray default to false. Theme accepts system, light or dark. Language accepts system, ru or en. Startup is independent of TOML and only changed by saving a changed checkbox (current user's Run entry). Disable it before moving the EXE.
+idle_seconds is system inactivity (0–86400). Zero disables the timer. Legacy fade_ms is ignored and removed on save. hide_on_start, show_on_drag and tray default to false. Theme accepts system, light or dark. Language accepts system, ru or en. Startup is independent of TOML and only changed by saving a changed checkbox (current user's Run entry). Disable it before moving the EXE.
 
 ## Limitations
 
-Explorer must expose its desktop list. A selection-count check after mouse release is a heuristic. Background clicks may be missed or misclassified, especially with wallpaper overlays. Drag reveal detects a held left button crossing onto the hidden desktop and cannot identify the payload. Fade temporarily changes the list's layered style and can affect its background. Leave it off for maximum compatibility. Recovery after a crash is not guaranteed. Restart Explorer if the list stays hidden. See [validation](ROADMAP.md) and [design](DESIGN.md).
+Explorer must expose its desktop list. A selection-count check after mouse release is a heuristic. Background clicks may be missed or misclassified, especially with wallpaper overlays. Drag reveal detects a held left button crossing onto the hidden desktop and cannot identify the payload. Visibility changes are instant to avoid the reported Frame Rust restart with the former fade effect. Recovery after a crash is not guaranteed. Restart Explorer if the list stays hidden. See [validation](ROADMAP.md) and [design](DESIGN.md).
 
 ## Build
 

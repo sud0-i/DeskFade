@@ -11,7 +11,9 @@ pub struct Settings {
     pub hide_on_start: bool,
     pub show_on_drag: bool,
     pub tray: bool,
-    pub fade_ms: u32,
+    // Accept v0.2 configurations without enabling Explorer style changes.
+    #[serde(skip_serializing)]
+    pub(crate) fade_ms: u32,
     pub language: String,
     pub theme: String,
 }
@@ -130,6 +132,12 @@ mod tests {
             Settings::parse("key='F9'\nmodifiers=[]").unwrap().binding(),
             Some((0, 120))
         )
+    }
+    #[test]
+    fn legacy_fade() {
+        let cfg = Settings::parse("fade_ms=300\nidle_seconds=45").unwrap();
+        assert_eq!(cfg.idle_seconds, 45);
+        assert!(!toml::to_string(&cfg).unwrap().contains("fade_ms"));
     }
     #[test]
     fn invalid() {

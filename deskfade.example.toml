@@ -7,6 +7,5 @@ idle_seconds = 0
 hide_on_start = false
 show_on_drag = false
 tray = false
-fade_ms = 0
 theme = "system"
 language = "system"

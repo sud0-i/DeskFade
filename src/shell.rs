@@ -76,49 +76,15 @@ unsafe fn display(h: HWND, show: bool) -> bool {
 pub struct Session {
     pub initial: bool,
     pub desired: Option<bool>,
-    fade: Option<Fade>,
-}
-struct Fade {
-    list: HWND,
-    start: std::time::Instant,
-    ms: u32,
-    show: bool,
 }
 impl Session {
     pub fn new(initial: bool) -> Self {
         Self {
             initial,
             desired: None,
-            fade: None,
         }
     }
-    pub unsafe fn finish(&mut self) {
-        if let Some(f) = self.fade.take() {
-            if desktop().is_some_and(|d| d.2 == f.list) {
-                display(f.list, f.show);
-                SetLayeredWindowAttributes(f.list, 0, 255, LWA_ALPHA);
-                let style = GetWindowLongW(f.list, GWL_EXSTYLE) as u32;
-                SetWindowLongW(f.list, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as i32);
-                InvalidateRect(f.list, null(), 1);
-            }
-        }
-    }
-    pub unsafe fn frame(&mut self) -> bool {
-        let Some(f) = &self.fade else { return false };
-        let elapsed = f.start.elapsed().as_millis() as u32;
-        if elapsed < f.ms && desktop().is_some_and(|d| d.2 == f.list) {
-            let a = (255 * elapsed / f.ms) as u8;
-            if SetLayeredWindowAttributes(f.list, 0, if f.show { a } else { 255 - a }, LWA_ALPHA)
-                != 0
-            {
-                return true;
-            }
-        }
-        self.finish();
-        false
-    }
-    pub unsafe fn change(&mut self, target: Option<bool>, ms: u32) -> bool {
-        self.finish();
+    pub unsafe fn change(&mut self, target: Option<bool>) -> bool {
         let Some((_, _, list)) = desktop() else {
             if target.is_some() {
                 self.desired = target;
@@ -133,38 +99,11 @@ impl Session {
             return true;
         }
         self.desired = Some(show);
-        if ms > 0 {
-            let style = GetWindowLongW(list, GWL_EXSTYLE) as u32;
-            if style & WS_EX_LAYERED == 0 {
-                SetLastError(0);
-                if SetWindowLongW(list, GWL_EXSTYLE, (style | WS_EX_LAYERED) as i32) != 0
-                    || GetLastError() == 0
-                {
-                    self.fade = Some(Fade {
-                        list,
-                        show,
-                        ms,
-                        start: std::time::Instant::now(),
-                    });
-                    if SetLayeredWindowAttributes(list, 0, if show { 0 } else { 255 }, LWA_ALPHA)
-                        != 0
-                        && (!show || display(list, true))
-                    {
-                        return true;
-                    }
-                    self.finish();
-                }
-            }
-        }
         display(list, show)
     }
-    pub fn animating(&self) -> bool {
-        self.fade.is_some()
-    }
     pub unsafe fn restore(&mut self) {
-        self.finish();
         if self.desired.is_some() {
-            self.change(Some(self.initial), 0);
+            self.change(Some(self.initial));
         }
     }
 }
@@ -202,13 +141,9 @@ fn disposable_window() {
         for initial in [false, true] {
             assert!(display(h, initial));
             let mut session = Session::new(initial);
-            assert!(session.change(None, 0));
+            assert!(session.change(None));
             assert_ne!(visible(h), initial);
             session.restore();
-            assert_eq!(visible(h), initial);
-            assert!(session.change(None, 120));
-            session.restore();
-            assert!(!session.animating());
             assert_eq!(visible(h), initial);
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED, 0);
         }

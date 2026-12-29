@@ -1,4 +1,6 @@
 use super::*;
+const SS_CENTERIMAGE: u32 = 0x200;
+const EM_SETMARGINS: u32 = 0xd3;
 use windows_sys::Win32::{
     Globalization::GetUserDefaultUILanguage, Graphics::Dwm::*, System::Registry::*, UI::Shell::*,
 };
@@ -90,8 +92,127 @@ unsafe fn dark(c: &Settings) -> bool {
     );
     value == 0
 }
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+const FONT: i32 = 0;
+const TITLE: i32 = 8;
+const CARD: i32 = 16;
+const NIGHT: i32 = 24;
+const ACCENT: i32 = 32;
+const FIELD: i32 = 40;
+
+unsafe fn rounded(dc: HDC, r: RECT, radius: i32, color: u32) {
+    let brush = CreateSolidBrush(color);
+    let old = SelectObject(dc, brush);
+    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(dc, pen);
+    SelectObject(dc, old);
+    DeleteObject(brush);
+}
+unsafe fn draw_button(h: HWND, d: &DRAWITEMSTRUCT) {
+    let dc = d.hDC;
+    let id = d.CtlID;
+    let night = GetWindowLongPtrW(h, NIGHT) != 0;
+    let accent = GetWindowLongPtrW(h, ACCENT) as u32;
+    let s = |x: i32| x * GetDpiForWindow(h) as i32 / 96;
+    let mut r = d.rcItem;
+    let mut ink = if night { 0xf6f6f6 } else { 0x232323 };
+    let pressed = d.itemState & ODS_SELECTED != 0;
+    let card = GetWindowLongPtrW(h, CARD) as HBRUSH;
+    let bg = GetWindowLongPtrW(h, GWLP_USERDATA) as HBRUSH;
+    let align = if id >= 10 {
+        FillRect(dc, &r, card);
+        let on = GetWindowLongPtrW(d.hwndItem, GWLP_USERDATA) != 0;
+        let disabled = IsWindowEnabled(d.hwndItem) == 0;
+        if disabled {
+            ink = 0x888888;
+        }
+        let y = r.bottom / 2;
+        let x = r.right - s(40);
+        let track = if disabled {
+            0x999999
+        } else if on {
+            accent
+        } else if night {
+            0x656565
+        } else {
+            0x888888
+        };
+        rounded(
+            dc,
+            RECT {
+                left: x,
+                top: y - s(10),
+                right: r.right,
+                bottom: y + s(10),
+            },
+            s(20),
+            track,
+        );
+        let cx = if on { r.right - s(10) } else { x + s(10) };
+        let a = s(if pressed { 8 } else { 7 });
+        rounded(
+            dc,
+            RECT {
+                left: cx - a,
+                top: y - a,
+                right: cx + a,
+                bottom: y + a,
+            },
+            2 * a,
+            if night && on { 0x1c1c1c } else { 0xffffff },
+        );
+        DT_LEFT
+    } else {
+        FillRect(dc, &r, bg);
+        if id == 1 {
+            ink = if night { 0x151515 } else { 0xffffff };
+        }
+        let fill = if id == 1 {
+            accent
+        } else if night {
+            0x404040
+        } else {
+            0xffffff
+        };
+        if id != 3 || pressed {
+            rounded(
+                dc,
+                r,
+                s(12),
+                if pressed {
+                    (fill & 0xfefefe) >> 1 | 0x505050
+                } else {
+                    fill
+                },
+            );
+        }
+        if id == 3 {
+            DT_LEFT
+        } else {
+            DT_CENTER
+        }
+    };
+    let mut buf = [0u16; 128];
+    let n = GetWindowTextW(d.hwndItem, buf.as_mut_ptr(), 128);
+    let old = SelectObject(dc, GetWindowLongPtrW(h, FONT) as HFONT);
+    SetTextColor(dc, ink);
+    SetBkMode(dc, TRANSPARENT as i32);
+    DrawTextW(
+        dc,
+        buf.as_ptr(),
+        n,
+        &mut r,
+        align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+    if d.itemState & ODS_FOCUS != 0 {
+        DrawFocusRect(dc, &r);
+    }
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let brush = GetWindowLongPtrW(h, GWLP_USERDATA);
+    let night = GetWindowLongPtrW(h, NIGHT) != 0;
     match m {
         WM_COMMAND => match wp & 65535 {
             1 => {
@@ -106,39 +227,69 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 PostQuitMessage(0);
                 0
             }
+            10..=15 if wp >> 16 == 0 => {
+                let b = lp as HWND;
+                SetWindowLongPtrW(
+                    b,
+                    GWLP_USERDATA,
+                    (GetWindowLongPtrW(b, GWLP_USERDATA) == 0) as isize,
+                );
+                InvalidateRect(b, null(), 0);
+                if wp == 10 {
+                    EnableWindow(
+                        GetDlgItem(h, 20),
+                        GetWindowLongPtrW(b, GWLP_USERDATA) as i32,
+                    );
+                }
+                0
+            }
             _ => DefWindowProcW(h, m, wp, lp),
         },
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN if brush != 0 => {
-            SetTextColor(wp as HDC, 0xf5f5f5);
-            SetBkColor(wp as HDC, 0x262626);
-            brush
-        }
-        WM_ERASEBKGND if brush != 0 => {
-            let mut rect = std::mem::zeroed();
-            GetClientRect(h, &mut rect);
-            FillRect(wp as HDC, &rect, brush as HBRUSH);
+        WM_DRAWITEM if lp != 0 => {
+            draw_button(h, &*(lp as *const DRAWITEMSTRUCT));
             1
         }
-        WM_DPICHANGED => {
-            let r = &*(lp as *const RECT);
-            SetWindowPos(
-                h,
-                null_mut(),
-                r.left,
-                r.top,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER,
-            );
-            0
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if brush != 0 => {
+            let id = GetDlgCtrlID(lp as HWND);
+            let dc = wp as HDC;
+            SetTextColor(dc, if night { 0xf6f6f6 } else { 0x242424 });
+            SetBkMode(dc, TRANSPARENT as i32);
+            match id {
+                30..=32 => brush,
+                20..=25 => {
+                    SetBkColor(dc, if night { 0x414141 } else { 0xf2f2f2 });
+                    GetWindowLongPtrW(h, FIELD)
+                }
+                _ => GetWindowLongPtrW(h, CARD),
+            }
+        }
+        WM_ERASEBKGND if brush != 0 => {
+            let dc = wp as HDC;
+            let mut rect = std::mem::zeroed();
+            GetClientRect(h, &mut rect);
+            FillRect(dc, &rect, brush as HBRUSH);
+            let s = |v: i32| v * GetDpiForWindow(h) as i32 / 96;
+            for (top, bottom) in [(42, 252), (294, 416), (458, 548)] {
+                rounded(
+                    dc,
+                    RECT {
+                        left: s(18),
+                        top: s(top),
+                        right: s(462),
+                        bottom: s(bottom),
+                    },
+                    s(16),
+                    if night { 0x303030 } else { 0xffffff },
+                );
+            }
+            1
         }
         WM_NCDESTROY => {
-            let font = GetWindowLongPtrW(h, 0);
-            if font != 0 {
-                DeleteObject(font as HGDIOBJ);
-            }
-            if brush != 0 {
-                DeleteObject(brush as HGDIOBJ);
+            for field in [FONT, TITLE, CARD, FIELD, GWLP_USERDATA] {
+                let object = GetWindowLongPtrW(h, field);
+                if object != 0 {
+                    DeleteObject(object as HGDIOBJ);
+                }
             }
             DefWindowProcW(h, m, wp, lp)
         }
@@ -174,12 +325,13 @@ impl Panel {
             lpfnWndProc: Some(proc),
             lpszClassName: class,
             hInstance: module,
-            cbWndExtra: 8,
+            cbWndExtra: 48,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
             ..std::mem::zeroed()
         });
         let scale = |v: i32| v * GetDpiForSystem() as i32 / 96;
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let h = CreateWindowExW(
             0,
             class,
@@ -191,53 +343,75 @@ impl Panel {
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            scale(440),
-            scale(555),
+            scale(496),
+            scale(660),
             null_mut(),
             null_mut(),
             module,
             null(),
         );
+        SetThreadDpiAwarenessContext(previous);
         if h.is_null() {
             return;
         }
         self.h = h;
         let night = dark(c);
-        if night {
-            SetWindowLongPtrW(h, GWLP_USERDATA, CreateSolidBrush(0x262626) as isize);
+        SetWindowLongPtrW(h, NIGHT, night as isize);
+        for (field, light, dark) in [
+            (GWLP_USERDATA, 0xf7f5f4, 0x202020),
+            (CARD, 0xffffff, 0x303030),
+            (FIELD, 0xf2f2f2, 0x414141),
+        ] {
+            SetWindowLongPtrW(
+                h,
+                field,
+                CreateSolidBrush(if night { dark } else { light }) as isize,
+            );
         }
         for (attr, value) in [(20, night as u32), (33, 2), (38, 2)] {
             DwmSetWindowAttribute(h, attr, (&value as *const u32).cast(), 4);
         }
         let mut argb = 0;
         let mut opaque = 0;
+        let mut accent = if night { 0xffce68 } else { 0xb65c00 };
         if DwmGetColorizationColor(&mut argb, &mut opaque) == 0 {
-            let accent = argb.swap_bytes() >> 8;
-            DwmSetWindowAttribute(
-                h,
-                DWMWA_BORDER_COLOR as u32,
-                (&accent as *const u32).cast(),
-                4,
-            );
+            let rgb = argb.swap_bytes() >> 8;
+            let luma = ((rgb & 255) * 299 + ((rgb >> 8) & 255) * 587 + (rgb >> 16) * 114) / 1000;
+            if night {
+                accent = if luma < 150 {
+                    ((rgb & 0xfefefe) >> 1) + 0x808080
+                } else {
+                    rgb
+                };
+            } else {
+                accent = if luma > 125 {
+                    (rgb & 0xfefefe) >> 1
+                } else {
+                    rgb
+                };
+            }
         }
-        let font = CreateFontW(
-            -scale(16),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            w!("Segoe UI"),
-        );
-        SetWindowLongPtrW(h, 0, font as isize);
-        let control = |kind, label: &str, id: usize, style, x, y, width| {
+        SetWindowLongPtrW(h, ACCENT, accent as isize);
+        for (id, size, weight) in [(FONT, 15, 400), (TITLE, 17, 600)] {
+            let font = CreateFontW(
+                -scale(size),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Segoe UI"),
+            );
+            SetWindowLongPtrW(h, id, font as isize);
+        }
+        let control = |kind, label: &str, id: usize, style, x, y, width, height| {
             let child = CreateWindowExW(
                 0,
                 kind,
@@ -246,38 +420,67 @@ impl Panel {
                 scale(x),
                 scale(y),
                 scale(width),
-                scale(27),
+                scale(height),
                 h,
                 id as HMENU,
                 module,
                 null(),
             );
-            SendMessageW(child, WM_SETFONT, font as usize, 1);
+            let font = if (30..=32).contains(&id) { TITLE } else { FONT };
+            SendMessageW(child, WM_SETFONT, GetWindowLongPtrW(h, font) as usize, 1);
             child
         };
+        for (i, (en, rus, y)) in [
+            ("Desktop icons", "Значки рабочего стола", 13),
+            ("Startup and tray", "Запуск и трей", 265),
+            ("Appearance", "Оформление", 429),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            control(
+                w!("STATIC"),
+                if ru { rus } else { en },
+                30 + i,
+                0,
+                22,
+                y,
+                420,
+                24,
+            );
+        }
         self.auto = startup();
-        for (i, (en, rus, checked)) in [
-            ("Global hotkey", "Глобальная клавиша", c.hotkey),
+        for (i, (en, rus, checked, y)) in [
+            ("Global shortcut", "Горячая клавиша", c.hotkey, 88),
             (
                 "Double-click empty space",
                 "Двойной щелчок по фону",
                 c.double_click,
+                49,
             ),
             (
                 "Hide icons on launch",
-                "Скрывать при запуске",
+                "Скрывать значки при запуске",
                 c.hide_on_start,
+                300,
             ),
             (
-                "Show while dragging to desktop",
+                "Show icons while dragging",
                 "Показывать при перетаскивании",
                 c.show_on_drag,
+                167,
             ),
-            ("Notification area icon", "Значок в трее", c.tray),
+            (
+                "Show tray icon",
+                "Значок в области уведомлений",
+                c.tray,
+                374,
+            ),
             (
                 "Start with Windows",
                 "Запускать вместе с Windows",
                 self.auto.unwrap_or(false),
+                337,
             ),
         ]
         .into_iter()
@@ -287,91 +490,128 @@ impl Panel {
                 w!("BUTTON"),
                 if ru { rus } else { en },
                 10 + i,
-                WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                22,
-                12 + i as i32 * 31,
-                376,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                34,
+                y,
+                412,
+                35,
             );
-            SendMessageW(child, BM_SETCHECK, checked as usize, 0);
+            SetWindowLongPtrW(child, GWLP_USERDATA, checked as isize);
             if i == 5 && self.auto.is_none() {
                 EnableWindow(child, 0);
             }
         }
-        for (i, (en, rus, val)) in [
-            ("Key", "Клавиша", c.key.clone()),
-            ("Modifiers (+)", "Модификаторы (+)", c.modifiers.join("+")),
+        let mut keys = c.modifiers.clone();
+        keys.push(c.key.clone());
+        for (i, (en, rus, y)) in [
+            ("Shortcut", "Сочетание", 126),
             (
-                "Idle, s  (0 = off)",
-                "Простой, с  (0 = выкл.)",
-                c.idle_seconds.to_string(),
+                "Idle seconds (0 = off)",
+                "Простой в секундах (0 = выкл.)",
+                207,
             ),
-            (
-                "Fade, ms  (0 = off)",
-                "Анимация, мс  (0 = выкл.)",
-                c.fade_ms.to_string(),
-            ),
-            ("Theme", "Тема", c.theme.clone()),
-            ("Language", "Язык", c.language.clone()),
+            ("Theme", "Тема", 466),
+            ("Language", "Язык", 505),
         ]
         .into_iter()
         .enumerate()
         {
-            let y = 210 + i as i32 * 38;
-            control(w!("STATIC"), if ru { rus } else { en }, 0, 0, 22, y, 202);
-            if i < 4 {
-                control(
+            control(
+                w!("STATIC"),
+                if ru { rus } else { en },
+                40 + i,
+                SS_CENTERIMAGE,
+                34,
+                y,
+                244,
+                32,
+            );
+            if i < 2 {
+                let val = if i == 0 {
+                    keys.join(" + ")
+                } else {
+                    c.idle_seconds.to_string()
+                };
+                let edit = control(
                     w!("EDIT"),
                     &val,
                     20 + i,
-                    WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                    228,
-                    y,
-                    167,
+                    WS_TABSTOP
+                        | ES_AUTOHSCROLL as u32
+                        | WS_BORDER
+                        | if i == 1 { ES_NUMBER as u32 } else { 0 },
+                    282,
+                    y + 3,
+                    164,
+                    26,
                 );
-            } else {
-                let combo = CreateWindowExW(
-                    0,
-                    w!("COMBOBOX"),
-                    null(),
-                    WS_VISIBLE | WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
-                    scale(228),
-                    scale(y),
-                    scale(167),
-                    scale(155),
-                    h,
-                    (20 + i) as HMENU,
-                    module,
-                    null(),
-                );
-                SendMessageW(combo, WM_SETFONT, font as usize, 1);
-                for (n, item) in if i == 4 {
-                    ["system", "light", "dark"]
-                } else {
-                    ["system", "ru", "en"]
+                SendMessageW(edit, EM_SETMARGINS, 3, scale(7) as isize * 65537);
+                if i == 0 && !c.hotkey {
+                    EnableWindow(edit, 0);
                 }
-                .iter()
-                .enumerate()
-                {
-                    SendMessageW(combo, CB_ADDSTRING, 0, wide(item).as_ptr() as isize);
-                    if val == *item {
+            } else {
+                let combo = control(
+                    w!("COMBOBOX"),
+                    "",
+                    22 + i,
+                    WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+                    282,
+                    y + 3,
+                    164,
+                    150,
+                );
+                let items = if i == 2 {
+                    [
+                        ("system", "System", "Как в Windows"),
+                        ("light", "Light", "Светлая"),
+                        ("dark", "Dark", "Тёмная"),
+                    ]
+                } else {
+                    [
+                        ("system", "System", "Как в Windows"),
+                        ("ru", "Русский", "Русский"),
+                        ("en", "English", "English"),
+                    ]
+                };
+                for (n, (value, en, rus)) in items.into_iter().enumerate() {
+                    SendMessageW(
+                        combo,
+                        CB_ADDSTRING,
+                        0,
+                        wide(if ru { rus } else { en }).as_ptr() as isize,
+                    );
+                    if value == if i == 2 { &c.theme } else { &c.language } {
                         SendMessageW(combo, CB_SETCURSEL, n, 0);
                     }
                 }
             }
         }
-        for (id, en, rus, x) in [
-            (3, "Quit", "Выйти", 22),
-            (2, "Cancel", "Отмена", 155),
-            (1, "Save", "Сохранить", 280),
+        for (id, en, rus, x, width) in [
+            (3, "Quit DeskFade", "Выйти из DeskFade", 22, 175),
+            (2, "Cancel", "Отмена", 222, 105),
+            (1, "Save", "Сохранить", 337, 125),
         ] {
             control(
                 w!("BUTTON"),
                 if ru { rus } else { en },
                 id,
-                WS_TABSTOP,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
                 x,
-                452,
-                115,
+                565,
+                width,
+                36,
+            );
+        }
+        // Keep Tab aligned with the visual order, independent of the control IDs.
+        for id in [11, 10, 20, 13, 21, 12, 15, 14, 24, 25, 3, 2, 1] {
+            SetWindowPos(
+                GetDlgItem(h, id),
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
             );
         }
         if !cfg!(test) {
@@ -383,7 +623,7 @@ impl Panel {
         if IsWindow(self.h) == 0 {
             return None;
         }
-        let check = |id| SendDlgItemMessageW(self.h, id, BM_GETCHECK, 0, 0) == 1;
+        let check = |id| GetWindowLongPtrW(GetDlgItem(self.h, id), GWLP_USERDATA) != 0;
         let field = |id| {
             let mut buf = [0u16; 128];
             let n = GetDlgItemTextW(self.h, id, buf.as_mut_ptr(), 128);
@@ -397,19 +637,16 @@ impl Panel {
         next.hide_on_start = check(12);
         next.show_on_drag = check(13);
         next.tray = check(14);
-        next.key = field(20);
-        next.modifiers = if field(21).is_empty() {
-            vec![]
-        } else {
-            field(21).split('+').map(|s| s.trim().into()).collect()
-        };
-        next.idle_seconds = field(22).parse().unwrap_or(u32::MAX);
-        next.fade_ms = field(23).parse().unwrap_or(u32::MAX);
-        next.theme = field(24);
-        next.language = field(25);
+        let combo = |id| SendDlgItemMessageW(self.h, id, CB_GETCURSEL, 0, 0) as usize;
+        let mut keys: Vec<String> = field(20).split('+').map(|s| s.trim().into()).collect();
+        next.key = keys.pop()?.to_ascii_uppercase();
+        next.modifiers = keys;
+        next.idle_seconds = field(21).parse().unwrap_or(u32::MAX);
+        next.theme = (*["system", "light", "dark"].get(combo(24))?).into();
+        next.language = (*["system", "ru", "en"].get(combo(25))?).into();
         let raw = toml::to_string_pretty(&next).ok()?;
         if Settings::parse(&raw).is_none() {
-            notice("A–Z, 0–9, F1–F24 (≠ F12)\nCtrl + Alt + Shift + Win\n0–86400 s / 0–2000 ms");
+            notice("A–Z, 0–9, F1–F24 (≠ F12)\nCtrl + Alt + Shift + Win\n0–86400 s");
             return None;
         }
         if let Err(e) = fs::write(path, raw) {
@@ -435,7 +672,14 @@ fn hidden_panel_roundtrip() {
             };
             panel.open(&settings);
             assert_ne!(IsWindow(panel.h), 0);
-            assert_eq!(panel.save(&settings, &path), Some(settings));
+            assert_eq!(panel.save(&settings, &path), Some(settings.clone()));
+            SendDlgItemMessageW(panel.h, 11, BM_CLICK, 0, 0);
+            SetDlgItemTextW(panel.h, 20, w!("F9"));
+            SetDlgItemTextW(panel.h, 21, w!("45"));
+            let saved = panel.save(&settings, &path).unwrap();
+            assert!(!saved.double_click);
+            assert_eq!(saved.binding(), Some((0, 120)));
+            assert_eq!(saved.idle_seconds, 45);
             let h = panel.h;
             panel.close();
             assert_eq!(IsWindow(h), 0);
