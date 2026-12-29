@@ -1,4 +1,6 @@
 use super::*;
+use windows_sys::Win32::Graphics::GdiPlus as gp;
+const GDIPLUS: i32 = 48;
 const SS_CENTERIMAGE: u32 = 0x200;
 const EM_SETMARGINS: u32 = 0xd3;
 use windows_sys::Win32::{
@@ -101,6 +103,40 @@ const ACCENT: i32 = 32;
 const FIELD: i32 = 40;
 
 unsafe fn rounded(dc: HDC, r: RECT, radius: i32, color: u32) {
+    // GDI RoundRect has hard 1-pixel steps, especially at 96 DPI.
+    let mut graphics = null_mut();
+    let mut path = null_mut();
+    let mut fill = null_mut();
+    let argb = 0xff000000 | (color.swap_bytes() >> 8);
+    let ok = gp::GdipCreateFromHDC(dc, &mut graphics) == 0
+        && gp::GdipCreatePath(0, &mut path) == 0
+        && gp::GdipCreateSolidFill(argb, &mut fill) == 0
+        && gp::GdipSetSmoothingMode(graphics, gp::SmoothingModeAntiAlias) == 0;
+    let d = radius.min(r.right - r.left).min(r.bottom - r.top);
+    let corners = [
+        (r.left, r.top, 180.),
+        (r.right - d, r.top, 270.),
+        (r.right - d, r.bottom - d, 0.),
+        (r.left, r.bottom - d, 90.),
+    ];
+    let drawn = ok
+        && corners
+            .into_iter()
+            .all(|(x, y, start)| gp::GdipAddPathArcI(path, x, y, d, d, start, 90.) == 0)
+        && gp::GdipClosePathFigure(path) == 0
+        && gp::GdipFillPath(graphics, fill.cast(), path) == 0;
+    if !fill.is_null() {
+        gp::GdipDeleteBrush(fill.cast());
+    }
+    if !path.is_null() {
+        gp::GdipDeletePath(path);
+    }
+    if !graphics.is_null() {
+        gp::GdipDeleteGraphics(graphics);
+    }
+    if drawn {
+        return;
+    }
     let brush = CreateSolidBrush(color);
     let old = SelectObject(dc, brush);
     let pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -285,6 +321,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             1
         }
         WM_NCDESTROY => {
+            let token = GetWindowLongPtrW(h, GDIPLUS);
+            if token != 0 {
+                gp::GdiplusShutdown(token as usize);
+            }
             for field in [FONT, TITLE, CARD, FIELD, GWLP_USERDATA] {
                 let object = GetWindowLongPtrW(h, field);
                 if object != 0 {
@@ -325,7 +365,7 @@ impl Panel {
             lpfnWndProc: Some(proc),
             lpszClassName: class,
             hInstance: module,
-            cbWndExtra: 48,
+            cbWndExtra: 56,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
             ..std::mem::zeroed()
@@ -355,6 +395,14 @@ impl Panel {
             return;
         }
         self.h = h;
+        let mut token = 0;
+        let gp_input = gp::GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..std::mem::zeroed()
+        };
+        if gp::GdiplusStartup(&mut token, &gp_input, null_mut()) == 0 {
+            SetWindowLongPtrW(h, GDIPLUS, token as isize);
+        }
         let night = dark(c);
         SetWindowLongPtrW(h, NIGHT, night as isize);
         for (field, light, dark) in [
@@ -407,7 +455,7 @@ impl Panel {
                 0,
                 5,
                 0,
-                w!("Segoe UI"),
+                w!("Segoe UI Variable Text"),
             );
             SetWindowLongPtrW(h, id, font as isize);
         }
@@ -506,8 +554,8 @@ impl Panel {
         for (i, (en, rus, y)) in [
             ("Shortcut", "Сочетание", 126),
             (
-                "Idle seconds (0 = off)",
-                "Простой в секундах (0 = выкл.)",
+                "Hide after, sec (0 = off)",
+                "Скрыть через, с (0 = выкл.)",
                 207,
             ),
             ("Theme", "Тема", 466),

@@ -16,7 +16,7 @@ Use one argument per invocation. `--show`, `--hide`, `--toggle` and `--settings`
 
 See [example](deskfade.example.toml). For a single key enter just the key in Shortcut or use `modifiers = []`. Keys include A–Z, digits and F1–F24 except F12. Separate Ctrl, Alt, Shift and Win with + in the window. A global single letter can interfere with typing. Disable hotkey and double_click independently.
 
-idle_seconds is system inactivity (0–86400). Zero disables the timer. Legacy fade_ms is ignored and removed on save. hide_on_start, show_on_drag and tray default to false. Theme accepts system, light or dark. Language accepts system, ru or en. Startup is independent of TOML and only changed by saving a changed checkbox (current user's Run entry). Disable it before moving the EXE.
+idle_seconds sets the time icons stay visible after each reveal (0–86400 seconds). If already visible, the countdown starts at launch or when you change the interval. Keyboard and mouse input never postpone hiding, including during drags. Zero disables the timer. Legacy fade_ms is ignored and removed on save. hide_on_start, show_on_drag and tray default to false. Theme accepts system, light or dark. Language accepts system, ru or en. Startup is independent of TOML and only changed by saving a changed checkbox (current user's Run entry). Disable it before moving the EXE.
 
 ## Limitations
 

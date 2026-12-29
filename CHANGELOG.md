@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Count down from each reveal independently of Windows input. Retain the idle_seconds key and ignore stale timer messages.
+- Smooth switch, button and panel edges in settings with native GDI+.
+
 ## 0.3.0
 
 - Removed the Explorer layered-window fade after a reported Frame Rust restart. Old fade_ms settings are accepted and ignored.

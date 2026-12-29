@@ -147,6 +147,60 @@ fn disposable_window() {
             assert_eq!(visible(h), initial);
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED, 0);
         }
+        // Use the real Windows timer queue with a disposable list. Each new
+        // reveal must arm a fresh deadline, regardless of intervening input.
+        let host = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!host.is_null());
+        let mut timer = AutoHide::default();
+        let mut session = Session::new(true);
+        for seconds in [1, 5] {
+            assert!(session.change(Some(true)));
+            let start = GetTickCount64();
+            timer.sync(host, seconds, false);
+            let deadline = timer.deadline.unwrap();
+            assert!(deadline >= start + u64::from(seconds) * 1000);
+            timer.sync(host, seconds, false);
+            assert_eq!(timer.deadline, Some(deadline));
+            let mut msg = std::mem::zeroed();
+            loop {
+                assert!(GetTickCount64() < deadline + 4000, "timer did not fire");
+                if PeekMessageW(&mut msg, host, WM_TIMER, WM_TIMER, PM_REMOVE) != 0
+                    && msg.wParam == IDLE
+                    && timer.expired(host)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(GetTickCount64() >= deadline);
+            assert!(session.change(Some(false)));
+            eprintln!(
+                "Reveal {seconds}s, hidden after {} ms",
+                GetTickCount64() - start
+            );
+            timer.sync(host, seconds, false);
+            assert!(!visible(h));
+            assert!(timer.deadline.is_none());
+        }
+        session.restore();
+        timer.sync(host, 5, false);
+        assert!(!timer.expired(host));
+        timer.sync(host, 0, true);
+        assert!(!timer.expired(host));
+        DestroyWindow(host);
         TEST_LIST.set(null_mut());
         PostThreadMessageW(thread, WM_QUIT, 0, 0);
         owner.join().unwrap();

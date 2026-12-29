@@ -15,7 +15,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            LibraryLoader::GetModuleHandleW, RemoteDesktop::*, SystemInformation::GetTickCount,
+            LibraryLoader::GetModuleHandleW, RemoteDesktop::*, SystemInformation::GetTickCount64,
             Threading::*,
         },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -80,20 +80,37 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         _ => DefWindowProcW(h, m, w, l),
     }
 }
-unsafe fn idle_delay(seconds: u32) -> u32 {
-    let mut info = LASTINPUTINFO {
-        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    if GetLastInputInfo(&mut info) == 0 {
-        return seconds * 1000;
-    }
-    (seconds * 1000).saturating_sub(GetTickCount().wrapping_sub(info.dwTime))
+// A queued WM_TIMER may outlive KillTimer. The deadline belongs to the
+// current visible interval, so a stale message cannot hide a new one.
+#[derive(Default)]
+struct AutoHide {
+    deadline: Option<u64>,
 }
-unsafe fn schedule(h: HWND, c: &Settings, s: &Session) {
-    KillTimer(h, IDLE);
-    if c.idle_seconds > 0 && s.desired != Some(false) {
-        SetTimer(h, IDLE, c.idle_seconds * 1000, None);
+impl AutoHide {
+    unsafe fn sync(&mut self, h: HWND, seconds: u32, reset: bool) {
+        let shown = desktop().is_some_and(|(_, _, list)| visible(list));
+        if !shown || seconds == 0 || reset {
+            KillTimer(h, IDLE);
+            self.deadline = None;
+        }
+        if shown && seconds > 0 && self.deadline.is_none() {
+            let delay = seconds * 1000;
+            self.deadline = Some(GetTickCount64() + u64::from(delay));
+            SetTimer(h, IDLE, delay, None);
+        }
+    }
+    unsafe fn expired(&mut self, h: HWND) -> bool {
+        KillTimer(h, IDLE);
+        let Some(end) = self.deadline else {
+            return false;
+        };
+        let remaining = end.saturating_sub(GetTickCount64());
+        if remaining > 0 {
+            SetTimer(h, IDLE, remaining as u32, None);
+            return false;
+        }
+        self.deadline = None;
+        true
     }
 }
 unsafe fn bind(h: HWND, c: &Settings) -> HHOOK {
@@ -214,7 +231,8 @@ unsafe fn serve(command: Option<Command>) -> i32 {
     if let Some(cmd) = command.or_else(|| c.hide_on_start.then_some(Command::Hide)) {
         PostMessageW(h, ACTION, cmd as usize, 0);
     }
-    schedule(h, &c, &state);
+    let mut timer = AutoHide::default();
+    timer.sync(h, c.idle_seconds, false);
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         if !msg.hwnd.is_null() {
@@ -292,11 +310,12 @@ unsafe fn serve(command: Option<Command>) -> i32 {
             APPLY => {
                 if let Some(next) = panel.save(&c, &path) {
                     unbind(h, hook, &c);
+                    let changed = c.idle_seconds != next.idle_seconds;
                     c = next;
                     hook = bind(h, &c);
                     prev = None;
                     down = None;
-                    schedule(h, &c, &state);
+                    timer.sync(h, c.idle_seconds, changed);
                     panel.close();
                 }
                 continue;
@@ -321,18 +340,11 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                         && state.desired.is_none_or(|show| state.change(Some(show))))
                 {
                     KillTimer(h, RETRY);
+                    timer.sync(h, c.idle_seconds, false);
                 }
                 continue;
             }
-            WM_TIMER if msg.wParam == IDLE && c.idle_seconds > 0 => {
-                KillTimer(h, IDLE);
-                let delay = idle_delay(c.idle_seconds);
-                if delay > 0 || GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0 {
-                    SetTimer(h, IDLE, delay.max(500), None);
-                    continue;
-                }
-                Command::Hide
-            }
+            WM_TIMER if msg.wParam == IDLE && timer.expired(h) => Command::Hide,
             _ => continue,
         };
         match cmd {
@@ -350,10 +362,11 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                     retries = 5;
                     SetTimer(h, RETRY, 500, None);
                 }
-                schedule(h, &c, &state);
+                timer.sync(h, c.idle_seconds, false);
             }
         }
     }
+    KillTimer(h, IDLE);
     panel.close();
     unbind(h, hook, &c);
     state.restore();
