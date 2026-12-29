@@ -1,25 +1,27 @@
 # DeskFade
 
-Портативная утилита для Windows 11 x64. Переключает видимость значков рабочего стола через команду Проводника. Файлы и ярлыки остаются на месте.
+[Русский](README.ru.md) · [Windows builds](https://github.com/sud0-i/DeskFade/actions/workflows/windows.yml)
 
-## Запуск
+Portable desktop icon toggle for Windows 11 x64. Rust and Win32, no service, administrator access, network client or web runtime.
 
-В GitHub Actions откройте успешный запуск Windows и скачайте DeskFade-windows-x64. Распакуйте архив, запустите target/release/deskfade.exe. EXE можно перенести отдельно в доступную для записи папку. Автозагрузка не включается.
+## Try it
 
-- Ctrl + Alt + D переключает значки.
-- Двойной щелчок по фону также переключает их, если щелчки получает Проводник.
-- Запустите EXE повторно. «Да» открывает deskfade.toml рядом с EXE, «Нет» завершает работу с восстановлением исходной видимости. Для применения настроек перезапустите утилиту.
-- key задаёт одну латинскую букву, double_click включает мышь, idle_seconds задаёт период бездействия всей системы в секундах от 1 до 86400. Ноль отключает таймер.
+Extract the artifact from a successful Windows run. Put deskfade.exe in a writable folder and launch it. Toggle with **Ctrl + Alt + D** or double-click empty desktop space. Launch again to open Settings. Save applies changes and rewrites deskfade.toml next to the executable. Quit restores the visibility observed at startup if DeskFade changed it. Closing Settings leaves the utility running.
 
-## Ограничения первой сборки
+## Commands
 
-Команда Explorer 0x7402 не документирована. Низкоуровневый хук передаёт отпускания левой кнопки в очередь процесса. Координаты не сохраняются на диск. Проверка пустого места использует окно под курсором и число выделенных значков, поэтому возможны ошибки при смене фокуса или перехвате кликов живыми обоями. В таком случае отключите double_click и используйте клавиатуру. После аварийного выхода верните значки через ПКМ → Вид → Отображать значки рабочего стола.
+Use one argument per invocation. `--show`, `--hide`, `--toggle` and `--settings` start a resident instance if necessary. `--restore` requests the initial visibility and stays running. `--quit` restores and exits. Both are harmless when stopped. `--version` prints the version. Commands to an existing instance are asynchronous. Use a waiting shell or pipe output in PowerShell.
 
-## Проверка на Windows
+## Preferences
 
-1. Сверьте положение значков до и после двух переключений. Проверьте запуск ярлыка двойным щелчком и выделение рамкой.
-2. Повторите с Frame-rust и Smooth. Проверьте клики в окне папки и на панели задач.
-3. Проверьте выход при изначально скрытых и видимых значках, затем повторите после перезапуска Проводника.
-4. Задайте idle_seconds = 30, перезапустите и проверьте скрытие после паузы и показ по горячей клавише.
+See [example](deskfade.example.toml). For a single key clear Modifiers or use `modifiers = []`. Keys include A–Z, digits and F1–F24 except F12. Separate Ctrl, Alt, Shift and Win with + in the window. A global single letter can interfere with typing. Disable hotkey and double_click independently.
 
-Для сборки нужны Rust stable x64 MSVC и Visual Studio Build Tools с C++. Выполните `cargo test`, затем `cargo build --release`.
+idle_seconds is system inactivity (0–86400). fade_ms is experimental (0–2000). Zero disables each. hide_on_start, show_on_drag and tray default to false. Theme accepts system, light or dark. Language accepts system, ru or en. Startup is independent of TOML and only changed by saving a changed checkbox (current user's Run entry). Disable it before moving the EXE.
+
+## Limitations
+
+Explorer must expose its desktop list. A selection-count check after mouse release is a heuristic. Background clicks may be missed or misclassified, especially with wallpaper overlays. Drag reveal detects a held left button crossing onto the hidden desktop and cannot identify the payload. Fade temporarily changes the list's layered style and can affect its background. Leave it off for maximum compatibility. Recovery after a crash is not guaranteed. Restart Explorer if the list stays hidden. See [validation](ROADMAP.md) and [design](DESIGN.md).
+
+## Build
+
+Rust stable x64 MSVC, Visual Studio C++ Build Tools and Windows SDK. Run `cargo build --release --locked`. The output is target/release/deskfade.exe. See [contributing](CONTRIBUTING.md). MIT license.
