@@ -7,13 +7,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       - run: cargo build --release --locked
+      - run: |
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/deskfade.exe, deskfade.example.toml, README.md, README.ru.md, LICENSE dist
       - uses: actions/upload-artifact@v4
         with:
           name: DeskFade-windows-x64
-          path: |
-            target/release/deskfade.exe
-            deskfade.example.toml
-            README.md
+          path: dist/
           if-no-files-found: error

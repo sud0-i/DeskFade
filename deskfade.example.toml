@@ -1,5 +1,12 @@
-# Ctrl + Alt + one Latin letter
+# An empty modifiers array registers a single key. F12 is reserved.
+hotkey = true
 key = "D"
+modifiers = ["Ctrl", "Alt"]
 double_click = true
-# 0 disables idle hiding
 idle_seconds = 0
+hide_on_start = false
+show_on_drag = false
+tray = false
+fade_ms = 0
+theme = "system"
+language = "system"
