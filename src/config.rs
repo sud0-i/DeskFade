@@ -1,4 +1,34 @@
 use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+// Keep the temporary file on the same volume. Never truncate a previous
+// configuration or follow a pre-existing temporary filename.
+pub fn save_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    for i in 0..16 {
+        let tmp = path.with_extension(format!("toml.{}.{i}.tmp", std::process::id()));
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let result = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        return result;
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -118,6 +148,27 @@ pub fn pair(a: Click, b: Click, ms: u32, dx: u32, dy: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn locked_config_survives_failed_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("deskfade-atomic-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("deskfade.toml");
+        save_atomic(&path, b"key='D'").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(save_atomic(&path, b"key='F9'").is_err());
+        drop(lock);
+        assert_eq!(fs::read(&path).unwrap(), b"key='D'");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        save_atomic(&path, b"key='F9'").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"key='F9'");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn defaults() {
         assert_eq!(

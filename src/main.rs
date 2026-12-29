@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod config;
+mod hit;
 mod shell;
 mod ui;
 use config::*;
@@ -30,6 +31,7 @@ const APPLY: u32 = WM_APP + 5;
 const IDLE: usize = 1;
 const RETRY: usize = 3;
 static THREAD: AtomicU32 = AtomicU32::new(0);
+// 0 inactive, 1 tracking, 2 movement already queued.
 static DRAG: AtomicU32 = AtomicU32::new(0);
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -50,15 +52,21 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let kind = wp as u32;
         if event.flags & 1 == 0
             && (matches!(kind, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN)
-                || (kind == WM_MOUSEMOVE && DRAG.load(Ordering::Relaxed) == 1))
+                || (kind == WM_MOUSEMOVE
+                    && DRAG
+                        .compare_exchange(1, 2, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()))
         {
             let xy = (event.pt.x as u32 as u64) | ((event.pt.y as u32 as u64) << 32);
-            PostThreadMessageW(
+            let posted = PostThreadMessageW(
                 THREAD.load(Ordering::Relaxed),
                 INPUT,
                 ((kind as usize) << 32) | event.time as usize,
                 xy as isize,
             );
+            if posted == 0 && kind == WM_MOUSEMOVE {
+                DRAG.store(1, Ordering::Relaxed);
+            }
         }
     }
     CallNextHookEx(null_mut(), code, wp, lp)
@@ -228,6 +236,9 @@ unsafe fn serve(command: Option<Command>) -> i32 {
     let mut prev = None;
     let mut down = None;
     let mut retries = 0;
+    let mut epoch = 0u32;
+    let mut probe = None;
+    let mut drag = None;
     if let Some(cmd) = command.or_else(|| c.hide_on_start.then_some(Command::Hide)) {
         PostMessageW(h, ACTION, cmd as usize, 0);
     }
@@ -249,55 +260,116 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                     y: (msg.lParam >> 32) as i32,
                 };
                 let now = (msg.wParam as u32, p.x, p.y);
-                let dx = GetSystemMetrics(SM_CXDOUBLECLK) as u32 / 2;
-                let dy = GetSystemMetrics(SM_CYDOUBLECLK) as u32 / 2;
                 match (msg.wParam >> 32) as u32 {
                     WM_LBUTTONDOWN => {
+                        epoch = epoch.wrapping_add(1);
+                        DRAG.store(0, Ordering::Relaxed);
+                        drag = None;
                         down = Some(now);
-                        if c.show_on_drag
-                            && desktop().is_some_and(|(_, _, l)| !visible(l))
-                            && !blank(p)
-                        {
-                            DRAG.store(1, Ordering::Relaxed);
+                        if c.show_on_drag && hit::explorer_view(p) {
+                            if let Some((host, view, list)) = desktop().filter(|d| !visible(d.2)) {
+                                drag = Some((host, view, list));
+                                hit::check(hit::ITEM, epoch, p, p);
+                            }
                         }
                         continue;
                     }
                     WM_MOUSEMOVE => {
-                        if GetAsyncKeyState(1) >= 0 {
+                        let Some((host, view, list)) = drag else {
+                            continue;
+                        };
+                        if DRAG.load(Ordering::Relaxed) == 0 || GetAsyncKeyState(1) >= 0 {
                             DRAG.store(0, Ordering::Relaxed);
                             continue;
                         }
-                        if DRAG.load(Ordering::Relaxed) == 0 || !blank(p) {
+                        DRAG.store(1, Ordering::Relaxed);
+                        let mut p = p;
+                        if GetCursorPos(&mut p) == 0 {
+                            continue;
+                        }
+                        let target = WindowFromPoint(p);
+                        if target != host && target != view {
+                            continue;
+                        }
+                        if surface(p) != Some((list, false)) {
                             continue;
                         }
                         DRAG.store(0, Ordering::Relaxed);
+                        drag = None;
                         down = None;
                         prev = None;
                         Command::Show
                     }
                     WM_LBUTTONUP => {
+                        let dx = GetSystemMetrics(SM_CXDOUBLECLK) as u32 / 2;
+                        let dy = GetSystemMetrics(SM_CYDOUBLECLK) as u32 / 2;
                         DRAG.store(0, Ordering::Relaxed);
-                        let before = prev.take();
+                        drag = None;
+                        let before: Option<(Click, HWND, bool)> = prev.take();
                         if !c.double_click
                             || !down
                                 .take()
                                 .is_some_and(|a| pair(a, now, GetDoubleClickTime(), dx, dy))
-                            || !blank(p)
                         {
                             continue;
                         }
-                        if !before.is_some_and(|a| pair(a, now, GetDoubleClickTime(), dx, dy)) {
-                            prev = Some(now);
+                        let Some((list, shown)) = surface(p) else {
+                            continue;
+                        };
+                        let Some((first, _, _)) = before.filter(|(a, l, v)| {
+                            *l == list && *v == shown && pair(*a, now, GetDoubleClickTime(), dx, dy)
+                        }) else {
+                            prev = Some((now, list, shown));
+                            continue;
+                        };
+                        if shown {
+                            probe = Some((list, p));
+                            hit::check(
+                                hit::BACKGROUND,
+                                epoch,
+                                POINT {
+                                    x: first.1,
+                                    y: first.2,
+                                },
+                                p,
+                            );
                             continue;
                         }
-                        Command::Toggle
+                        Command::Show
                     }
                     _ => {
+                        epoch = epoch.wrapping_add(1);
                         prev = None;
                         down = None;
+                        drag = None;
+                        DRAG.store(0, Ordering::Relaxed);
                         continue;
                     }
                 }
+            }
+            hit::BACKGROUND if msg.wParam == epoch as usize => {
+                let Some((list, p)) = probe.take() else {
+                    continue;
+                };
+                if surface(p) != Some((list, true)) {
+                    continue;
+                }
+                Command::Hide
+            }
+            hit::ITEM
+                if msg.wParam == epoch as usize && drag.is_some() && GetAsyncKeyState(1) < 0 =>
+            {
+                DRAG.store(2, Ordering::Relaxed);
+                if PostThreadMessageW(
+                    GetCurrentThreadId(),
+                    INPUT,
+                    (WM_MOUSEMOVE as usize) << 32,
+                    0,
+                ) == 0
+                {
+                    DRAG.store(1, Ordering::Relaxed);
+                }
+                continue;
             }
             ACTION => {
                 let Some(cmd) = Command::decode(msg.wParam) else {
@@ -310,6 +382,8 @@ unsafe fn serve(command: Option<Command>) -> i32 {
             APPLY => {
                 if let Some(next) = panel.save(&c, &path) {
                     unbind(h, hook, &c);
+                    epoch = epoch.wrapping_add(1);
+                    drag = None;
                     let changed = c.idle_seconds != next.idle_seconds;
                     c = next;
                     hook = bind(h, &c);
@@ -333,14 +407,16 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                 }
                 continue;
             }
-            WM_TIMER if msg.wParam == RETRY => {
+            WM_TIMER if msg.wParam == RETRY && retries > 0 => {
                 retries -= 1;
-                if retries <= 0
-                    || (desktop().is_some()
-                        && state.desired.is_none_or(|show| state.change(Some(show))))
-                {
+                if state.confirmed() || retries == 0 {
                     KillTimer(h, RETRY);
+                    state.pending = false;
                     timer.sync(h, c.idle_seconds, false);
+                } else if retries % 3 == 0 {
+                    if let Some(show) = state.desired {
+                        state.change(Some(show));
+                    }
                 }
                 continue;
             }
@@ -358,11 +434,17 @@ unsafe fn serve(command: Option<Command>) -> i32 {
                     Command::Hide => Some(false),
                     _ => None,
                 };
+                epoch = epoch.wrapping_add(1);
+                prev = None;
                 if !state.change(target) {
-                    retries = 5;
-                    SetTimer(h, RETRY, 500, None);
+                    retries = 10;
+                    SetTimer(h, RETRY, 35, None);
+                    timer.sync(h, 0, false);
+                } else {
+                    retries = 0;
+                    KillTimer(h, RETRY);
+                    timer.sync(h, c.idle_seconds, false);
                 }
-                timer.sync(h, c.idle_seconds, false);
             }
         }
     }

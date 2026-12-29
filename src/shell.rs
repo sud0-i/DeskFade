@@ -39,72 +39,92 @@ pub unsafe fn desktop() -> Option<(HWND, HWND, HWND)> {
 pub unsafe fn visible(h: HWND) -> bool {
     GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0
 }
-pub unsafe fn blank(p: POINT) -> bool {
-    let Some((host, view, list)) = desktop() else {
-        return false;
-    };
+pub unsafe fn surface(p: POINT) -> Option<(HWND, bool)> {
     let hit = WindowFromPoint(p);
-    if !visible(list) {
-        return hit == view || hit == host;
+    let mut pid = 0;
+    let mut shell = 0;
+    GetWindowThreadProcessId(hit, &mut pid);
+    GetWindowThreadProcessId(GetShellWindow(), &mut shell);
+    if pid == 0 || pid != shell {
+        return None;
     }
-    if hit != list || !FindWindowExW(list, null_mut(), w!("Edit"), null()).is_null() {
-        return false;
-    }
-    // LVM_GETSELECTEDCOUNT has no cross-process pointer. A busy view vetoes the gesture.
-    let mut count = 0;
-    SendMessageTimeoutW(list, 0x1032, 0, 0, SMTO_ABORTIFHUNG, 100, &mut count) != 0 && count == 0
+    let (host, view, list) = desktop()?;
+    let shown = visible(list);
+    let candidate = if shown {
+        hit == list && FindWindowExW(list, null_mut(), w!("Edit"), null()).is_null()
+    } else {
+        hit == host || hit == view
+    };
+    candidate.then_some((list, shown))
 }
-unsafe fn display(h: HWND, show: bool) -> bool {
-    if visible(h) == show {
-        return true;
-    }
-    if ShowWindowAsync(h, if show { SW_SHOWNA } else { SW_HIDE }) == 0 {
-        return false;
-    }
-    // Bound acknowledgement time, never block on a synchronous call into Explorer.
-    for _ in 0..25 {
-        if IsWindow(h) == 0 {
-            return false;
-        }
-        if visible(h) == show {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(4));
-    }
-    false
-}
+
 pub struct Session {
     pub initial: bool,
     pub desired: Option<bool>,
+    pub pending: bool,
 }
 impl Session {
     pub fn new(initial: bool) -> Self {
         Self {
             initial,
             desired: None,
+            pending: false,
         }
     }
+    // Queue the newest intent even if an earlier, opposite request has
+    // not yet been applied by the shell.
     pub unsafe fn change(&mut self, target: Option<bool>) -> bool {
         let Some((_, _, list)) = desktop() else {
             if target.is_some() {
                 self.desired = target;
+                self.pending = true;
             }
             return false;
         };
-        let show = target.unwrap_or_else(|| !visible(list));
-        if visible(list) == show {
+        let observed = visible(list);
+        let last = if self.pending {
+            self.desired.unwrap_or(observed)
+        } else {
+            observed
+        };
+        let show = target.unwrap_or(!last);
+        let supersedes = self.pending && self.desired != Some(show);
+        if !supersedes && observed == show {
             if self.desired.is_some() {
                 self.desired = Some(show);
             }
+            self.pending = false;
             return true;
         }
         self.desired = Some(show);
-        display(list, show)
+        self.pending = true;
+        ShowWindowAsync(list, if show { SW_SHOWNA } else { SW_HIDE });
+        false
+    }
+    pub unsafe fn confirmed(&mut self) -> bool {
+        let Some((_, _, list)) = desktop() else {
+            return false;
+        };
+        if self.desired.is_none_or(|show| visible(list) == show) {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
     }
     pub unsafe fn restore(&mut self) {
         if self.desired.is_some() {
             self.change(Some(self.initial));
         }
+    }
+}
+
+#[cfg(test)]
+fn wait_for(list: HWND, show: bool) {
+    let start = std::time::Instant::now();
+    while unsafe { visible(list) } != show {
+        assert!(start.elapsed().as_secs() < 2);
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 #[cfg(test)]
@@ -139,14 +159,24 @@ fn disposable_window() {
         let h = handle as HWND;
         TEST_LIST.set(h);
         for initial in [false, true] {
-            assert!(display(h, initial));
+            ShowWindowAsync(h, if initial { SW_SHOWNA } else { SW_HIDE });
+            wait_for(h, initial);
             let mut session = Session::new(initial);
-            assert!(session.change(None));
+            assert!(!session.change(None));
+            wait_for(h, !initial);
+            assert!(session.confirmed());
             assert_ne!(visible(h), initial);
             session.restore();
+            wait_for(h, session.initial);
             assert_eq!(visible(h), initial);
             assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED, 0);
         }
+        let mut rapid = Session::new(true);
+        rapid.change(None);
+        rapid.change(None);
+        SendMessageW(h, WM_NULL, 0, 0);
+        wait_for(h, true);
+        assert_eq!(rapid.desired, Some(true));
         // Use the real Windows timer queue with a disposable list. Each new
         // reveal must arm a fresh deadline, regardless of intervening input.
         let host = CreateWindowExW(
@@ -167,7 +197,9 @@ fn disposable_window() {
         let mut timer = AutoHide::default();
         let mut session = Session::new(true);
         for seconds in [1, 5] {
-            assert!(session.change(Some(true)));
+            session.change(Some(true));
+            wait_for(h, true);
+            assert!(session.confirmed());
             let start = GetTickCount64();
             timer.sync(host, seconds, false);
             let deadline = timer.deadline.unwrap();
@@ -186,7 +218,9 @@ fn disposable_window() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(GetTickCount64() >= deadline);
-            assert!(session.change(Some(false)));
+            session.change(Some(false));
+            wait_for(h, false);
+            assert!(session.confirmed());
             eprintln!(
                 "Reveal {seconds}s, hidden after {} ms",
                 GetTickCount64() - start
@@ -196,6 +230,7 @@ fn disposable_window() {
             assert!(timer.deadline.is_none());
         }
         session.restore();
+        wait_for(h, session.initial);
         timer.sync(host, 5, false);
         assert!(!timer.expired(host));
         timer.sync(host, 0, true);

@@ -1,6 +1,8 @@
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus as gp;
 const GDIPLUS: i32 = 48;
+// Win32 MAKEINTRESOURCEW(1) from build.rs, not a string address.
+const APP_ICON: *const u16 = std::ptr::without_provenance(1);
 const SS_CENTERIMAGE: u32 = 0x200;
 const EM_SETMARGINS: u32 = 0xd3;
 use windows_sys::Win32::{
@@ -13,7 +15,7 @@ pub unsafe fn tray(h: HWND, add: bool) {
     data.uID = 1;
     data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     data.uCallbackMessage = TRAY;
-    data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    data.hIcon = LoadIconW(GetModuleHandleW(null()), APP_ICON);
     data.szTip[..9].copy_from_slice(&wide("DeskFade"));
     Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &data);
 }
@@ -362,6 +364,7 @@ impl Panel {
         let class = w!("DeskFade.Settings");
         let module = GetModuleHandleW(null());
         RegisterClassW(&WNDCLASSW {
+            hIcon: LoadIconW(module, APP_ICON),
             lpfnWndProc: Some(proc),
             lpszClassName: class,
             hInstance: module,
@@ -697,7 +700,7 @@ impl Panel {
             notice("A–Z, 0–9, F1–F24 (≠ F12)\nCtrl + Alt + Shift + Win\n0–86400 s");
             return None;
         }
-        if let Err(e) = fs::write(path, raw) {
+        if let Err(e) = config::save_atomic(path, raw.as_bytes()) {
             notice(&e.to_string());
             return None;
         }
